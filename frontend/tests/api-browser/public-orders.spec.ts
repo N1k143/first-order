@@ -10,6 +10,29 @@ const current = {
 async function mockAPI(page: Page, list: unknown, status = 200) {
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname === '/api/v1/orders') {
+      const rows = Array.isArray(list) ? list : [];
+      return route.fulfill({
+        status,
+        json:
+          status === 200
+            ? {
+                items: rows.map((row) => ({
+                  ...row,
+                  company_id: row.companyId,
+                  company_name: row.companyName,
+                  budget_min: row.budgetMin,
+                  budget_max: row.budgetMax,
+                  applications_count: row.applicationsCount,
+                  created_at: row.publishedAt,
+                })),
+                total: rows.length,
+                page: 1,
+                limit: 20,
+              }
+            : list,
+      });
+    }
     if (url.pathname === '/api/orders') return route.fulfill({ status, json: list });
     if (url.pathname === '/api/orders/live-order') return route.fulfill({ json: current });
     return route.fulfill({ status: 401, json: { error: { message: 'Войдите в аккаунт' } } });

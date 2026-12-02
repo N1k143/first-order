@@ -5,6 +5,19 @@ test('mobile catalog keeps filters, city selection and favorites available', asy
   const requests: URL[] = [];
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname === '/api/v1/catalog/filters')
+      return route.fulfill({
+        json: {
+          cities: [
+            { city: 'Астана', total: 2 },
+            { city: 'Алматы', total: 2 },
+          ],
+          categories: [{ id: 'category-cafe', name: 'Кафе', total: 4 }],
+          website_statuses: [],
+          attribution: 'OpenStreetMap contributors',
+          license_url: 'https://www.openstreetmap.org/copyright',
+        },
+      });
     if (url.pathname === '/api/me' || url.pathname.startsWith('/api/auth/'))
       return route.fulfill({ status: 401, json: {} });
     if (url.pathname === '/api/companies') {
@@ -57,6 +70,19 @@ test('combined filters survive quick changes, canonical links and reloads', asyn
   const requests: URL[] = [];
   await page.route('**/api/**', async (route) => {
     const url = new URL(route.request().url());
+    if (url.pathname === '/api/v1/catalog/filters')
+      return route.fulfill({
+        json: {
+          cities: [
+            { city: 'Астана', total: 2 },
+            { city: 'Алматы', total: 2 },
+          ],
+          categories: [{ id: 'category-cafe', name: 'Кафе', total: 4 }],
+          website_statuses: [],
+          attribution: 'OpenStreetMap contributors',
+          license_url: 'https://www.openstreetmap.org/copyright',
+        },
+      });
     if (url.pathname === '/api/me' || url.pathname.startsWith('/api/auth/'))
       return route.fulfill({ status: 401, json: {} });
     if (url.pathname === '/api/categories')

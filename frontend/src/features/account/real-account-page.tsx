@@ -472,22 +472,25 @@ function ContactEntry({ contact }: { contact: Contact }) {
 }
 function Dashboard() {
   const state = useAppState();
-  const applications = useList<Application>('/me/applications');
-  const favorites = useList<Company>('/me/favorites');
-  const contacts = useList<Contact>('/me/contacts');
+  const applications = useResource<Application[]>('/me/applications?limit=3', []);
+  const workspace = useResource<{
+    applications: { total: number };
+    favorites: number;
+    contacts: number;
+  }>('/v1/me/workspace', { applications: { total: 0 }, favorites: 0, contacts: 0 });
   return (
     <>
       <p>Здравствуйте, {state.profile.name}. Здесь ваши проекты и контакты.</p>
       <div className="stats">
         {[
-          { resource: applications, label: 'Откликов' },
-          { resource: favorites, label: 'В избранном' },
-          { resource: contacts, label: 'Контактов' },
-        ].map(({ resource, label }) => (
+          { count: workspace.data?.applications.total, label: 'Откликов' },
+          { count: workspace.data?.favorites, label: 'В избранном' },
+          { count: workspace.data?.contacts, label: 'Контактов' },
+        ].map(({ count, label }) => (
           <div className="card stat" key={label}>
-            <strong>{resource.data ? (resource.total ?? resource.rows.length) : '—'}</strong>
+            <strong>{count ?? '—'}</strong>
             <span>{label}</span>
-            {resource.error && <Notice error>{resource.error}</Notice>}
+            {workspace.error && <Notice error>{workspace.error}</Notice>}
           </div>
         ))}
       </div>
@@ -501,8 +504,8 @@ function Dashboard() {
       </div>
       <h2>Последние отклики</h2>
       {applications.data ? (
-        applications.rows.length ? (
-          applications.rows.slice(0, 3).map((application) => (
+        applications.data.length ? (
+          applications.data.slice(0, 3).map((application) => (
             <article className="card stack" key={application.id}>
               <span className="badge align-start">{applicationLabels[application.status]}</span>
               <h3>{application.orderTitle || 'Заказ'}</h3>

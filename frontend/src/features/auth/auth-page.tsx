@@ -1,4 +1,5 @@
 'use client';
+import { supportContact } from '@/lib/support';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
@@ -316,8 +317,8 @@ export function AuthPage({ view, entryRole }: { view: View; entryRole?: AuthRole
               )}
               {!DEMO && (
                 <p className="small muted">
-                  Для доступа к существующей компании обратитесь к модератору. Новая компания
-                  появится в каталоге после проверки.
+                  Для доступа к существующей компании обратитесь к модератору. {supportContact}{' '}
+                  Новая компания появится в каталоге после проверки.
                 </p>
               )}
             </>

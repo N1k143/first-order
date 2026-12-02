@@ -1,6 +1,9 @@
 'use client';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+import { AccountShell } from '@/components/layout/account-shell';
+import { AccountAccess } from '@/features/account/account-access';
+import { ParticipantContacts } from './participant-contacts';
 import { useState } from 'react';
 import { apiRequest } from '@/lib/api/client';
 import { mutate, useResource } from '@/lib/api/resources';
@@ -17,11 +20,9 @@ import {
   EmptyState,
   Field,
   Notice,
-  PageHeading,
   ResourceState,
   Select,
   Textarea,
-  dateLabel,
   money,
 } from '@/components/ui/primitives';
 import type { Application, Order, Profile } from '@/types/domain';
@@ -366,6 +367,16 @@ export function ManageOrderPage({ id }: { id: string }) {
           {message && <Notice>{message}</Notice>}
           {error && <Notice error>{error}</Notice>}
         </article>
+        {['in_progress', 'completed'].includes(order.status) && (
+          <article className="card stack">
+            <h3>Исполнитель</h3>
+            <ParticipantContacts key={id} orderId={id} side="contractor" />
+            <p className="small muted">
+              Контактами и материалами обменивайтесь напрямую. В FirstOrder нет встроенного чата и
+              оплаты.
+            </p>
+          </article>
+        )}
         <section className="stack-lg" id="order-applications">
           <div className="button-row">
             <h2>Отклики</h2>
@@ -412,7 +423,7 @@ export function ManageOrderPage({ id }: { id: string }) {
       <ConfirmDialog
         open={Boolean(selected)}
         title="Выбрать исполнителя?"
-        description={`Вы выбираете ${selected?.name || 'этого разработчика'}. Остальные поданные отклики будут отклонены.`}
+        description={`Вы выбираете ${selected?.name || 'этого разработчика'}. Остальные поданные отклики будут отклонены. После выбора стороны получат контактные email друг друга.`}
         confirmLabel={busy ? 'Сохраняем…' : 'Подтвердить выбор'}
         onConfirm={() => void choose()}
         onClose={() => {
@@ -425,81 +436,131 @@ export function ManageOrderPage({ id }: { id: string }) {
 
 export function MyApplicationsPage() {
   const state = useAppState();
-  const resource = useResource<Application[]>(
-    '/me/applications?limit=100',
-    state.applications.filter((a) => a.profileId === state.profile.id),
+  return (
+    <AccountShell
+      title="Мои отклики"
+      description="Личный кабинет FirstOrder"
+      role={state.profile.role}
+    >
+      <AccountAccess>
+        <MyApplicationsContent key={state.profile.id} />
+      </AccountAccess>
+    </AccountShell>
   );
-  const [error, setError] = useState(''),
-    [busy, setBusy] = useState<string | null>(null);
-  async function withdraw(id: string) {
-    setBusy(id);
+}
+function MyApplicationsContent() {
+  const resource = useWorkspaceCollection<CompanyApplicationRow>('/v1/me/applications');
+  const [filter, setFilter] = useState('all');
+  const [withdrawId, setWithdrawId] = useState<string | null>(null);
+  const [contactsId, setContactsId] = useState<string | null>(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const applications = resource.data
+    ?.map(workspaceApplication)
+    .filter((a) => filter === 'all' || a.status === filter);
+  async function withdraw() {
+    if (!withdrawId || busy) return;
+    setBusy(true);
     setError('');
     try {
-      await mutate(`/applications/${id}/withdraw`, 'POST', undefined, () =>
-        updateDemo((s) => ({
-          ...s,
-          applications: s.applications.map((a) =>
-            a.id === id ? { ...a, status: 'withdrawn' } : a,
-          ),
-        })),
+      await mutate(
+        `/applications/${encodeURIComponent(withdrawId)}/withdraw`,
+        'POST',
+        undefined,
+        () => {},
       );
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Не удалось отозвать отклик.');
+      setWithdrawId(null);
+      resource.reload();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : 'Не удалось отозвать отклик.');
+      setWithdrawId(null);
+      resource.reload();
     } finally {
-      setBusy(null);
+      setBusy(false);
     }
   }
   return (
-    <section className="container page">
-      <PageHeading title="Мои отклики" description="Предложения и решения заказчиков." />
-      <div className="stack-lg">
-        <div>
-          <button className="button secondary" onClick={resource.reload}>
-            Обновить статусы
+    <>
+      <nav className="tabs" aria-label="Статус откликов">
+        {[
+          ['all', 'Все'],
+          ['pending', 'На рассмотрении'],
+          ['selected', 'Вы исполнитель'],
+          ['completed', 'Завершённые'],
+        ].map(([value, label]) => (
+          <button
+            key={value}
+            aria-current={filter === value ? 'page' : undefined}
+            onClick={() => {
+              setFilter(value);
+              setContactsId(null);
+            }}
+          >
+            {label}
           </button>
-        </div>
-        {error && <Notice error>{error}</Notice>}
-        {resource.data ? (
-          resource.data.length ? (
-            resource.data.map((a) => (
-              <article className="card stack" key={a.id} data-testid="my-application">
-                <h2>
-                  <Link href={`/orders/${a.orderId}`}>
-                    {a.orderTitle || state.orders.find((o) => o.id === a.orderId)?.title || 'Заказ'}
-                  </Link>
-                </h2>
-                <span className="badge align-start">{applicationStatus[a.status]}</span>
-                <p style={{ whiteSpace: 'pre-wrap' }}>{a.letter}</p>
-                <p>
-                  {money(a.price)} · До {dateLabel(a.deadline)}
-                </p>
-                {a.status === 'pending' && (
+        ))}
+      </nav>
+      {error && <Notice error>{error}</Notice>}
+      {!applications ? (
+        <ResourceState error={resource.error} reload={resource.reload} />
+      ) : applications.length ? (
+        applications.map((a) => (
+          <article className="card stack" key={a.id} data-testid="my-application">
+            <span className="badge align-start">{applicationStatus[a.status]}</span>
+            <h2>{a.orderTitle || 'Заказ недоступен'}</h2>
+            <p className="small muted">
+              {a.companyName} · {deadlineLabel(a.deadline)}
+            </p>
+            <p>Ваше предложение: {money(a.price)}</p>
+            <p className="preserve-lines">{a.letter}</p>
+            <div className="button-row">
+              <Link className="button secondary" href={`/orders/${a.orderId}`}>
+                Открыть заказ
+              </Link>
+              {a.status === 'pending' && (
+                <button
+                  className="button secondary"
+                  disabled={busy}
+                  onClick={() => setWithdrawId(a.id)}
+                >
+                  Отозвать отклик
+                </button>
+              )}
+              {['selected', 'completed'].includes(a.status) &&
+                ['contractor_selected', 'completed'].includes(a.orderStatus || '') && (
                   <button
-                    className="button secondary align-start"
-                    disabled={busy === a.id}
-                    onClick={() => void withdraw(a.id)}
+                    className="button"
+                    onClick={() => setContactsId(contactsId === a.id ? null : a.id)}
                   >
-                    Отозвать отклик
+                    Контакты заказчика
                   </button>
                 )}
-              </article>
-            ))
-          ) : (
-            <EmptyState
-              title="Вы ещё не откликались"
-              description="Выберите открытый заказ и предложите решение."
-              href="/orders"
-              label="Посмотреть заказы"
-            />
-          )
-        ) : (
-          <>
-            <ResourceState error={resource.error} reload={resource.reload} />
-            {resource.error && !state.signedIn && <LoginRequired />}
-          </>
-        )}
-      </div>
-    </section>
+            </div>
+            {contactsId === a.id &&
+              ['contractor_selected', 'completed'].includes(a.orderStatus || '') && (
+                <ParticipantContacts key={a.id} orderId={a.orderId} side="customer" />
+              )}
+          </article>
+        ))
+      ) : (
+        <EmptyState
+          title="Нет откликов"
+          description="Здесь будут предложения с выбранным статусом."
+          href="/orders"
+          label="Найти заказ"
+        />
+      )}
+      <ConfirmDialog
+        open={Boolean(withdrawId)}
+        title="Отозвать отклик?"
+        description="Заказчик больше не сможет выбрать вас исполнителем по этому предложению."
+        confirmLabel={busy ? 'Отзываем…' : 'Отозвать отклик'}
+        onClose={() => {
+          if (!busy) setWithdrawId(null);
+        }}
+        onConfirm={() => void withdraw()}
+      />
+    </>
   );
 }
 

@@ -15,6 +15,8 @@ import socket
 import ssl
 import subprocess
 import tarfile
+import tempfile
+import urllib.parse
 import time
 import urllib.request
 import uuid
@@ -214,6 +216,92 @@ def environment(root):
     return settings
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def deliver_alert(root, result):
+    try:
+        return _deliver_alert(root, result)
+    except Exception:
+        # Delivery/config/state errors must not hide the original health result.
+        return 'failed'
+
+
+def _deliver_alert(root, result):
+    """Opt-in HTTPS JSON webhook. Never include environment, URLs or subprocess output."""
+    endpoint = os.environ.get('FIRSTORDER_ALERT_WEBHOOK_URL', '')
+    if not endpoint:
+        return 'not_configured'
+    parsed = urllib.parse.urlsplit(endpoint)
+    if parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password or parsed.fragment:
+        return 'invalid_configuration'
+    failed = sorted(name for name, passed in result.get('checks', {}).items() if not passed)
+    if result['status'] == 'ok':
+        # A subsequent incident must alert even when it repeats a prior failure.
+        private_json(root / '.ops/alert-state.json', {})
+        return 'not_needed'
+    signature = hashlib.sha256(json.dumps([failed, result.get('error_type')]).encode()).hexdigest()
+    state_file = root / '.ops/alert-state.json'
+    try:
+        previous = json.loads(state_file.read_text())
+    except (OSError, ValueError):
+        previous = {}
+    if previous.get('signature') == signature and time.time() - previous.get('sent_at', 0) < 1800:
+        return 'suppressed'
+    payload = {'service': 'FirstOrder', 'status': 'failed', 'failed_checks': failed,
+               'checked_at': result.get('checked_at'), 'error_type': result.get('error_type')}
+    headers = {'Content-Type': 'application/json', 'User-Agent': 'FirstOrder-Operations/1.0'}
+    token = os.environ.get('FIRSTORDER_ALERT_WEBHOOK_TOKEN', '')
+    if token:
+        headers['Authorization'] = 'Bearer ' + token
+    try:
+        opener = urllib.request.build_opener(NoRedirect())
+        with opener.open(urllib.request.Request(endpoint, data=json.dumps(payload).encode(), headers=headers, method='POST'), timeout=10) as response:
+            if not 200 <= response.status < 300:
+                return 'failed'
+        private_json(state_file, {'signature': signature, 'sent_at': time.time()})
+        return 'sent'
+    except Exception:
+        return 'failed'
+
+
+def export_backup(root, path):
+    """Encrypt a verified backup with age, then call an owner-provided upload executable."""
+    verified_manifest(path)
+    recipient = os.environ.get('FIRSTORDER_BACKUP_AGE_RECIPIENT', '')
+    hook = Path(os.environ.get('FIRSTORDER_BACKUP_EXPORT_HOOK', ''))
+    if not recipient or not hook.is_absolute() or not hook.is_file() or not os.access(hook, os.X_OK):
+        raise ValueError('external backup export is not configured')
+    if not recipient.startswith('age1') or not re.fullmatch(r'age1[0-9a-z]+', recipient):
+        raise ValueError('expected an age public recipient')
+    with lock(root, 'export'):
+        with tempfile.TemporaryDirectory(prefix='backup-export-', dir=root / '.ops') as folder:
+            encrypted = Path(folder) / (path.name + '.tar.age')
+            # The plaintext archive is streamed, never written to a temporary file.
+            with tempfile.TemporaryFile() as errors:
+                tar = subprocess.Popen(['tar', '-C', str(path.parent), '-cf', '-', path.name], stdout=subprocess.PIPE, stderr=errors)
+                try:
+                    subprocess.run(['age', '-r', recipient, '-o', str(encrypted)], stdin=tar.stdout, stdout=subprocess.DEVNULL, stderr=errors, check=True, timeout=300)
+                    tar.stdout.close()
+                    if tar.wait(timeout=30) != 0:
+                        raise RuntimeError('backup archive failed')
+                finally:
+                    if tar.stdout and not tar.stdout.closed:
+                        tar.stdout.close()
+                    if tar.poll() is None:
+                        tar.kill()
+                        tar.wait()
+            encrypted.chmod(0o600)
+            # No shell expansion; the hook gets only the encrypted archive path.
+            execute([str(hook), str(encrypted)])
+            receipt = {'status': 'ok', 'operation': 'export-backup', 'backup': path.name,
+                       'encrypted_sha256': sha256(encrypted), 'exported_at': dt.datetime.now(UTC).isoformat()}
+            private_json(root / '.ops/latest-export.json', receipt)
+            return receipt
+
+
 def check(root):
     settings = environment(root)
     checks = {}
@@ -256,6 +344,7 @@ def check(root):
     checks['collection_worker'] = stale_jobs == 0
     result = {'status': 'ok' if all(checks.values()) else 'failed', 'operation': 'check', 'checked_at': now.isoformat(), 'checks': checks,
               'warnings': {'recent_failed_collection_jobs': failed_jobs}, 'external_alert_delivery': 'not_configured'}
+    result['external_alert_delivery'] = deliver_alert(root, result)
     private_json(root / '.ops/status.json', result)
     return result
 
@@ -263,7 +352,7 @@ def check(root):
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('operation', choices=['backup', 'restore-check', 'check'])
+    parser.add_argument('operation', choices=['backup', 'restore-check', 'check', 'export-backup'])
     parser.add_argument('--root', type=Path, default=Path(__file__).resolve().parent.parent)
     parser.add_argument('--backup', type=Path)
     args = parser.parse_args()
@@ -272,17 +361,21 @@ def main():
     try:
         if args.operation == 'backup':
             result = backup(root)
-        elif args.operation == 'restore-check':
+        elif args.operation in ('restore-check', 'export-backup'):
             entries = backups(root)
             if args.backup is None and not entries:
                 raise ValueError('no complete backup')
-            result = restore_check(root, args.backup.resolve() if args.backup else entries[-1][0])
+            operation = restore_check if args.operation == 'restore-check' else export_backup
+            result = operation(root, args.backup.resolve() if args.backup else entries[-1][0])
         else:
             with lock(root, 'check'):
                 result = check(root)
     except Exception as error:
         # Never print subprocess arguments, database stderr or secret settings.
         result = {'status': 'failed', 'operation': args.operation, 'error_type': type(error).__name__}
+    if args.operation == 'check' and 'external_alert_delivery' not in result:
+        result['external_alert_delivery'] = deliver_alert(root, result)
+        private_json(root / '.ops/status.json', result)
     print(json.dumps(result))
     raise SystemExit(0 if result['status'] == 'ok' else 1)
 

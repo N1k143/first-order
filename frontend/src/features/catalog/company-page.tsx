@@ -35,6 +35,12 @@ export function CompanyPage({
     [error, setError] = useState(''),
     [pending, setPending] = useState(false);
   const c = resource.data;
+  const phones = c?.phones?.length
+    ? c.phones
+    : (c?.phone || '')
+        .split(';')
+        .map((phone) => phone.trim())
+        .filter(Boolean);
   const contact = state.contacts.find((x) => x.companyId === id);
   const order = state.orders.find(
     (o) => o.companyId === id && o.status === 'open' && o.visibility !== false,
@@ -209,7 +215,16 @@ export function CompanyPage({
         <div className="two-columns">
           <form className="card stack" onSubmit={note}>
             <h3>Связаться с компанией</h3>
-            <h2>{c.phone || 'Телефон не указан'}</h2>
+            <h2>
+              {phones.length
+                ? phones.map((phone, index) => (
+                    <span key={phone}>
+                      {index > 0 && ' · '}
+                      <a href={`tel:${phone.replace(/[^+0-9]/g, '')}`}>{phone}</a>
+                    </span>
+                  ))
+                : 'Телефон не указан'}
+            </h2>
             <p>{c.email || 'Email не указан'}</p>
             {DEMO && (
               <p className="caption muted">Демонстрационные контактные данные для макета.</p>
@@ -268,15 +283,36 @@ export function CompanyPage({
                 Сайт компании ↗
               </a>
             )}
-            {safeHref(c.sourceUrl || '') && (
-              <a
-                className="text-link"
-                href={safeHref(c.sourceUrl || '')}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                Источник данных ↗
-              </a>
+            {(safeHref(c.sourceUrl || '') || Boolean(c.sources?.length)) && (
+              <span>
+                {safeHref(c.sourceUrl || '') && (
+                  <a
+                    className="text-link"
+                    href={safeHref(c.sourceUrl || '')}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    Источник данных ↗
+                  </a>
+                )}
+                {c.sources
+                  ?.filter(
+                    (source) => source.source === 'osm_astana' && safeHref(source.licenseUrl || ''),
+                  )
+                  .slice(0, 1)
+                  .map((source) => (
+                    <a
+                      className="text-link"
+                      key={source.source}
+                      href={safeHref(source.licenseUrl || '')}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {' '}
+                      · © OpenStreetMap contributors · ODbL 1.0
+                    </a>
+                  ))}
+              </span>
             )}
             <Link className="text-link small" href={`/companies/${id}/correction`}>
               Сообщить об ошибке в карточке →

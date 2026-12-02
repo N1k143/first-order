@@ -7,7 +7,9 @@ test('order search aligns the input and Find button across mobile and desktop', 
     const url = new URL(route.request().url());
     if (url.pathname === '/api/me' || url.pathname.startsWith('/api/auth/'))
       return route.fulfill({ status: 401, json: {} });
-    return route.fulfill({ json: [] });
+    return route.fulfill({
+      json: url.pathname === '/api/v1/orders' ? { items: [], total: 0, page: 1, limit: 20 } : [],
+    });
   });
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));

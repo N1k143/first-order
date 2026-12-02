@@ -2,7 +2,9 @@
 import { useSearchParams } from 'next/navigation';
 import { useRef } from 'react';
 import { companies } from '@/data/demo';
-import { useCategories } from '@/lib/api/categories';
+import { useCatalogFilters } from '@/lib/api/categories';
+import { safeHref } from '@/lib/api/resources';
+import { pageWindow } from '@/lib/pagination';
 import { useResource } from '@/lib/api/resources';
 import { useAppState } from '@/lib/state/store';
 import { CompanyCard, statusLabels } from './company-card';
@@ -15,7 +17,9 @@ export function CatalogPage() {
     dialog = useRef<HTMLDialogElement>(null);
   const params = catalogParams(urlParams.toString());
   const state = useAppState();
-  const directory = useCategories();
+  const facets = useCatalogFilters();
+  const directory = { ...facets, data: facets.data?.categories };
+  const cities = facets.data?.cities || [];
   const page = Math.max(1, Math.floor(Number(params.get('page'))) || 1),
     size = 3;
   const filtered = filterCompanies(
@@ -119,12 +123,13 @@ export function CatalogPage() {
           className="field"
           name="city"
           aria-label="Город"
-          key={params.get('city')}
+          key={`${params.get('city')}:${cities.map(({ city }) => city).join('|')}`}
           defaultValue={params.get('city') ?? 'Астана'}
         >
           <option value="">Все города</option>
-          <option>Астана</option>
-          <option>Алматы</option>
+          {cities.map(({ city }) => (
+            <option key={city}>{city}</option>
+          ))}
         </select>
         <button className="button" type="submit">
           Найти
@@ -164,14 +169,22 @@ export function CatalogPage() {
                 />
               )}
               <nav className={styles.pagination} aria-label="Страницы каталога">
-                {Array.from({ length: Math.ceil(data.data.total / size) }, (_, i) => (
+                {page > 1 && (
                   <button
-                    key={i}
-                    className={`button ${page === i + 1 ? '' : 'secondary'}`}
-                    aria-current={page === i + 1 ? 'page' : undefined}
-                    onClick={() => change({ page: String(i + 1) })}
+                    className="button secondary"
+                    onClick={() => change({ page: String(page - 1) })}
                   >
-                    {i + 1}
+                    ← Назад
+                  </button>
+                )}
+                {pageWindow(page, Math.ceil(data.data.total / size)).map((number) => (
+                  <button
+                    key={number}
+                    className={`button ${page === number ? '' : 'secondary'}`}
+                    aria-current={page === number ? 'page' : undefined}
+                    onClick={() => change({ page: String(number) })}
+                  >
+                    {number}
                   </button>
                 ))}
                 {page * size < data.data.total && (
@@ -185,7 +198,16 @@ export function CatalogPage() {
               </nav>
               <p className={`caption muted ${styles.pageNote}`}>
                 Статус «сайт не найден» отражает результат проверки, а не подтверждённую потребность
-                компании.
+                компании.{' '}
+                {facets.data?.attribution && safeHref(facets.data.license_url || '') && (
+                  <a
+                    href={safeHref(facets.data.license_url || '')}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    © OpenStreetMap contributors · ODbL 1.0
+                  </a>
+                )}
               </p>
             </>
           ) : (
@@ -213,8 +235,9 @@ export function CatalogPage() {
               onChange={(e) => change({ city: e.target.value })}
             >
               <option value="">Все города</option>
-              <option>Астана</option>
-              <option>Алматы</option>
+              {cities.map(({ city }) => (
+                <option key={city}>{city}</option>
+              ))}
             </select>
           </label>
           <label className="form-field">

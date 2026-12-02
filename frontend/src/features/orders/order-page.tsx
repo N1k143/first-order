@@ -17,7 +17,6 @@ import {
   Field,
   Notice,
   dateLabel,
-  money,
 } from '@/components/ui/primitives';
 
 function DemoOrderPage({ id, apply = false }: { id: string; apply?: boolean }) {
@@ -466,9 +465,7 @@ function ApiOrderPage({ id, apply = false }: { id: string; apply?: boolean }) {
           </article>
         </div>
         <aside className="card stack">
-          <h2>
-            {money(order.budgetMin)} – {money(order.budgetMax)}
-          </h2>
+          <h2>{budgetLabel(order.budgetMin, order.budgetMax)}</h2>
           <p className="small muted">Бюджет проекта</p>
           <p>Срок: {order.deadline ? `до ${dateLabel(order.deadline)}` : 'по договорённости'}</p>
           <p>{order.applicationsCount} откликов</p>

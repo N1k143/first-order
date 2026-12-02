@@ -198,6 +198,19 @@ async function mockWorkspace(page: Page) {
       return paged(
         model.orders.filter((item) => item.company_id === url.searchParams.get('company_id')),
       );
+    if (path === '/v1/me/company-applications')
+      return paged(
+        model.applications
+          .filter(
+            (row) =>
+              model.orders.find((item) => item.id === row.order_id)?.company_id ===
+              url.searchParams.get('company_id'),
+          )
+          .map((row) => ({
+            ...row,
+            order_status: model.orders.find((item) => item.id === row.order_id)?.status,
+          })),
+      );
     const applicationMatch = path.match(/^\/v1\/orders\/([^/]+)\/applications$/);
     if (applicationMatch)
       return paged(model.applications.filter((item) => item.order_id === applicationMatch[1]));
@@ -396,5 +409,8 @@ test('company-wide applications select on the correct order and refresh accepted
   await page.locator('select[name="workspace_company"]').selectOption(companyB);
   await expect(page.getByRole('heading', { name: 'Откликов пока нет' })).toBeVisible();
   await expect(page.getByText('Предложение разработчика для выбранной компании')).toHaveCount(0);
+  expect(
+    model.requests.some((request) => /\/v1\/orders\/[^/]+\/applications/.test(request.path)),
+  ).toBe(false);
   expect(model.unexpected).toEqual([]);
 });

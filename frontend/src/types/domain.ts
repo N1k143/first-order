@@ -17,6 +17,8 @@ export interface Company {
   checkedAt: string | null;
   website?: string;
   phone?: string;
+  phones?: string[];
+  sources?: { source: string; attribution?: string; licenseUrl?: string; sourceUrl?: string }[];
   email?: string;
 }
 export interface Order {
@@ -66,6 +68,7 @@ export interface Application {
   letter: string;
   status: 'pending' | 'selected' | 'rejected' | 'withdrawn' | 'completed';
   orderTitle?: string;
+  orderStatus?: string;
   companyName?: string;
 }
 export interface Contact {

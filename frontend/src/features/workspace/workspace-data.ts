@@ -21,6 +21,8 @@ export type CompanyApplicationRow = ApplicationRow & {
   developer_name: string;
   order_title: string;
   company_name: string;
+  order_status?: string;
+  order_visibility?: boolean;
 };
 export interface CompanyMemberRow {
   company_id: string;
@@ -95,7 +97,13 @@ export function workspaceOrder(row: CompanyOrderRow): Order {
 }
 export function workspaceApplication(row: CompanyApplicationRow): Application {
   const status =
-    row.status === 'submitted' ? 'pending' : row.status === 'accepted' ? 'selected' : row.status;
+    row.status === 'submitted'
+      ? 'pending'
+      : row.status === 'accepted'
+        ? row.order_status === 'completed'
+          ? 'completed'
+          : 'selected'
+        : row.status;
   return {
     id: row.id,
     orderId: row.order_id,
@@ -106,6 +114,7 @@ export function workspaceApplication(row: CompanyApplicationRow): Application {
     deadline: row.proposed_deadline,
     status: status as Application['status'],
     orderTitle: row.order_title,
+    orderStatus: row.order_status,
     companyName: row.company_name,
   };
 }

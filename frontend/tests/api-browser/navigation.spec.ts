@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 
-test('delayed paged categories survive repeated navigation and logout', async ({ page }) => {
+test('delayed catalog facets survive repeated navigation and logout', async ({ page }) => {
   let signedIn = true;
   let categoryCalls = 0;
   const errors: string[] = [];
@@ -36,12 +36,18 @@ test('delayed paged categories survive repeated navigation and logout', async ({
       });
       return;
     }
-    if (path === '/api/categories') {
+    if (path === '/api/v1/catalog/filters') {
       categoryCalls++;
       await new Promise((resolve) => setTimeout(resolve, 200));
-      const items = [{ id: 'category', name: 'Образование' }];
+      const items = [{ id: 'category', name: 'Образование', total: 1 }];
       await route.fulfill({
-        json: categoryCalls % 2 ? { items, total: 1, limit: 100, page: 1 } : items,
+        json: {
+          categories: items,
+          cities: [{ city: 'Астана', total: 1 }],
+          website_statuses: [],
+          attribution: null,
+          license_url: null,
+        },
       });
       return;
     }
@@ -49,7 +55,9 @@ test('delayed paged categories survive repeated navigation and logout', async ({
       await route.fulfill({ json: { items: [], total: 0, page: 1, pageSize: 3 } });
       return;
     }
-    await route.fulfill({ json: [] });
+    await route.fulfill({
+      json: path === '/api/v1/orders' ? { items: [], total: 0, page: 1, limit: 20 } : [],
+    });
   });
   await page.goto('/');
   const menu = page.getByRole('navigation', { name: 'Основная навигация', exact: true });
@@ -79,7 +87,7 @@ test('invalid category data shows a retry state instead of crashing the page', a
       await route.fulfill({ status: 401, json: {} });
       return;
     }
-    if (path === '/api/categories') {
+    if (path === '/api/v1/catalog/filters') {
       await route.fulfill({ json: { items: null } });
       return;
     }

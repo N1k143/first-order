@@ -3,10 +3,28 @@
 import { useSearchParams } from 'next/navigation';
 import { useAppState } from '@/lib/state/store';
 import { useResource } from '@/lib/api/resources';
+import { apiRequest } from '@/lib/api/client';
+import { workspaceOrder, type CompanyOrderRow } from '@/features/workspace/workspace-data';
+import type { Paged, Order } from '@/types/domain';
 import { PageHeading, Select, Field, ResourceState, EmptyState } from '@/components/ui/primitives';
 import { isPublicOrder } from '@/lib/orders';
 import { OrderCard } from './order-card';
 import styles from '@/features/catalog/catalog.module.css';
+
+async function loadOrders(path: string, signal: AbortSignal): Promise<Paged<Order>> {
+  const response = await apiRequest<{
+    items: CompanyOrderRow[];
+    total: number;
+    page: number;
+    limit: number;
+  }>(path, { signal });
+  return {
+    items: response.items.map(workspaceOrder),
+    total: response.total,
+    page: response.page,
+    pageSize: response.limit,
+  };
+}
 
 export function OrdersPage() {
   const state = useAppState();
@@ -15,6 +33,7 @@ export function OrdersPage() {
   function change(values: Record<string, string>) {
     const q = new URLSearchParams(window.location.search);
 
+    q.delete('page');
     for (const [key, value] of Object.entries(values)) {
       q.set(key, value);
     }
@@ -39,8 +58,32 @@ export function OrdersPage() {
       (!p.get('status') || order.status === p.get('status')),
   );
 
-  const resource = useResource('/orders?' + p.toString(), rows);
-  const visibleOrders = resource.data?.filter(isPublicOrder);
+  const page = Math.max(1, Math.floor(Number(p.get('page'))) || 1),
+    limit = 20;
+  const query = new URLSearchParams(p.toString());
+  query.set('page', String(page));
+  query.set('limit', String(limit));
+  for (const [oldKey, newKey] of [
+    ['min', 'budget_from'],
+    ['max', 'budget_to'],
+  ]) {
+    if (query.has(oldKey)) {
+      query.set(newKey, query.get(oldKey)!);
+      query.delete(oldKey);
+    }
+  }
+  if (query.get('status') === 'in_progress') query.set('status', 'contractor_selected');
+  const resource = useResource<Paged<Order>>(
+    '/v1/orders?' + query.toString(),
+    {
+      items: rows.slice((page - 1) * limit, page * limit),
+      total: rows.length,
+      page,
+      pageSize: limit,
+    },
+    loadOrders,
+  );
+  const visibleOrders = resource.data?.items.filter(isPublicOrder);
 
   const filters = (
     <form
@@ -150,7 +193,7 @@ export function OrdersPage() {
         <div className={styles.results}>
           {resource.data ? (
             <>
-              <p className="small muted">Найдено {visibleOrders!.length} заказов</p>
+              <p className="small muted">Найдено {resource.data.total} заказов</p>
 
               {visibleOrders!.length ? (
                 visibleOrders!.map((order) => <OrderCard key={order.id} order={order} />)
@@ -161,6 +204,27 @@ export function OrdersPage() {
                   href="/orders"
                   label="Сбросить фильтры"
                 />
+              )}
+              {(page > 1 || page * limit < resource.data.total) && (
+                <nav className="button-row" aria-label="Страницы заказов">
+                  <button
+                    className="button secondary"
+                    disabled={page === 1}
+                    onClick={() => change({ page: String(page - 1) })}
+                  >
+                    Назад
+                  </button>
+                  <span>
+                    Страница {page} из {Math.max(1, Math.ceil(resource.data.total / limit))}
+                  </span>
+                  <button
+                    className="button secondary"
+                    disabled={page * limit >= resource.data.total}
+                    onClick={() => change({ page: String(page + 1) })}
+                  >
+                    Далее
+                  </button>
+                </nav>
               )}
             </>
           ) : (

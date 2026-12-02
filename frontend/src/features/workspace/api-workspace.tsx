@@ -27,6 +27,7 @@ import {
 } from './workspace-data';
 
 export type CompanyView = 'overview' | 'orders' | 'applications' | 'profile' | 'members';
+type ApplicationOrder = Pick<Order, 'id' | 'title' | 'status'>;
 const titles: Record<CompanyView, string> = {
   overview: 'Кабинет компании',
   orders: 'Мои заказы',
@@ -217,18 +218,17 @@ function OrderApplications({
   filter,
   busy,
   onChoose,
+  applications,
 }: {
-  order: Order;
+  order: ApplicationOrder;
   filter: string;
   busy: boolean;
-  onChoose: (order: Order, application: Application) => void;
+  onChoose: (order: ApplicationOrder, application: Application) => void;
+  applications: Application[];
 }) {
-  const resource = useWorkspaceCollection<CompanyApplicationRow>(
-    `/v1/orders/${encodeURIComponent(order.id)}/applications`,
+  const matching = applications.filter(
+    (application) => filter === 'all' || application.status === filter,
   );
-  const applications = resource.data
-    ?.map(workspaceApplication)
-    .filter((application) => filter === 'all' || application.status === filter);
   return (
     <section className="stack" data-testid="company-order-applications">
       <div className="spread wrap">
@@ -237,10 +237,8 @@ function OrderApplications({
         </h2>
         <span className="badge">{orderStatus[order.status]}</span>
       </div>
-      {!applications ? (
-        <ResourceState error={resource.error} reload={resource.reload} />
-      ) : applications.length ? (
-        applications.map((application) => (
+      {matching.length ? (
+        matching.map((application) => (
           <article className="card stack" key={application.id} data-testid="application-card">
             <div className="spread wrap">
               <h3>{application.name || 'Разработчик'}</h3>
@@ -268,13 +266,18 @@ function OrderApplications({
   );
 }
 function CompanyApplications({ companyId }: { companyId: string }) {
-  const orders = useCompanyOrders(companyId);
+  const orders = useWorkspaceCollection<CompanyApplicationRow>(
+    `/v1/me/company-applications?company_id=${encodeURIComponent(companyId)}`,
+  );
   const [filter, setFilter] = useState('all'),
     [page, setPage] = useState(1),
     [busy, setBusy] = useState(false),
     [error, setError] = useState(''),
     [message, setMessage] = useState('');
-  const [selected, setSelected] = useState<{ order: Order; application: Application } | null>(null);
+  const [selected, setSelected] = useState<{
+    order: ApplicationOrder;
+    application: Application;
+  } | null>(null);
   async function choose() {
     if (!selected || busy) return;
     setBusy(true);
@@ -298,7 +301,22 @@ function CompanyApplications({ companyId }: { companyId: string }) {
     }
   }
   if (!orders.data) return <ResourceState error={orders.error} reload={orders.reload} />;
-  const active = orders.data.filter((order) => order.applicationsCount > 0);
+  const groups = new Map<string, { order: ApplicationOrder; applications: Application[] }>();
+  for (const row of orders.data) {
+    if (!groups.has(row.order_id))
+      groups.set(row.order_id, {
+        order: {
+          id: row.order_id,
+          title: row.order_title,
+          status: (row.order_status === 'contractor_selected'
+            ? 'in_progress'
+            : row.order_status || 'open') as Order['status'],
+        },
+        applications: [],
+      });
+    groups.get(row.order_id)!.applications.push(workspaceApplication(row));
+  }
+  const active = [...groups.values()];
   const pages = Math.ceil(active.length / 5),
     currentPage = Math.min(page, Math.max(1, pages));
   const visible = active.slice((currentPage - 1) * 5, currentPage * 5);
@@ -327,10 +345,11 @@ function CompanyApplications({ companyId }: { companyId: string }) {
       {message && <Notice>{message}</Notice>}
       {error && <Notice error>{error}</Notice>}
       {active.length ? (
-        visible.map((order) => (
+        visible.map(({ order, applications }) => (
           <OrderApplications
             key={order.id}
             order={order}
+            applications={applications}
             filter={filter}
             busy={busy}
             onChoose={(order, application) => setSelected({ order, application })}
@@ -368,7 +387,7 @@ function CompanyApplications({ companyId }: { companyId: string }) {
       <ConfirmDialog
         open={Boolean(selected)}
         title="Выбрать исполнителя?"
-        description={`Вы выбираете ${selected?.application.name || 'этого разработчика'} для заказа «${selected?.order.title || ''}». Остальные поданные отклики будут отклонены.`}
+        description={`Вы выбираете ${selected?.application.name || 'этого разработчика'} для заказа «${selected?.order.title || ''}». Остальные поданные отклики будут отклонены. После выбора стороны получат контактные email друг друга.`}
         confirmLabel={busy ? 'Сохраняем…' : 'Подтвердить выбор'}
         onConfirm={() => void choose()}
         onClose={() => {
