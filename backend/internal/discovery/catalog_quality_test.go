@@ -38,4 +38,9 @@ func TestCatalogContactsAndEligibility(t *testing.T) {
 	if AssessCatalog(c).Ready {
 		t.Fatal("unreviewed category guessed")
 	}
+	c.Category = "shop:florist"
+	c.Check.Status = "found"
+	if res := AssessCatalog(c); res.Ready {
+		t.Fatal("company with confirmed website should be rejected from catalog")
+	}
 }

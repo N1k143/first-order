@@ -76,11 +76,10 @@ func run() error {
 		if err = ctx.Err(); err != nil {
 			return fmt.Errorf("collection canceled; nothing stored")
 		}
-		discovery.Enrich(ctx, &candidates[i], wikidata)
-		candidates[i].Check = checker.Discover(ctx, candidates[i])
+		candidates[i] = discovery.CheckAuto(ctx, candidates[i], checker, wikidata)
 		counts[candidates[i].Check.Status]++
 		categories[candidates[i].Category]++
-		fmt.Fprintf(os.Stderr, "checked %d/%d\n", i+1, len(candidates))
+		fmt.Fprintf(os.Stderr, "checked %d/%d (%s: %s)\n", i+1, len(candidates), candidates[i].Name, candidates[i].Check.Status)
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("collection canceled; nothing stored")
@@ -120,7 +119,11 @@ func run() error {
 				return e
 			}
 			// Rejected/approved decisions and already published cards survive repeat collection.
-			_, e = tx.Exec(ctx, `INSERT INTO importer.company_candidates(source,external_id,payload) VALUES($1,$2,$3) ON CONFLICT(source,external_id) DO UPDATE SET payload=EXCLUDED.payload,collected_at=now() WHERE importer.company_candidates.review_status='pending' AND importer.company_candidates.draft='{}'::jsonb`, candidate.Source, candidate.ExternalID, payload)
+			if candidate.Check.Status == "found" {
+				_, e = tx.Exec(ctx, `INSERT INTO importer.company_candidates(source,external_id,payload,review_status,reviewed_at,review_note) VALUES($1,$2,$3,'rejected',now(),'Автоматически отброшено: найден официальный сайт') ON CONFLICT(source,external_id) DO UPDATE SET payload=EXCLUDED.payload,review_status='rejected',reviewed_at=now(),reviewed_by=NULL,review_note=EXCLUDED.review_note,collected_at=now() WHERE importer.company_candidates.review_status='pending' AND importer.company_candidates.draft='{}'::jsonb`, candidate.Source, candidate.ExternalID, payload)
+			} else {
+				_, e = tx.Exec(ctx, `INSERT INTO importer.company_candidates(source,external_id,payload) VALUES($1,$2,$3) ON CONFLICT(source,external_id) DO UPDATE SET payload=EXCLUDED.payload,collected_at=now() WHERE importer.company_candidates.review_status='pending' AND importer.company_candidates.draft='{}'::jsonb`, candidate.Source, candidate.ExternalID, payload)
+			}
 			if e != nil {
 				return fmt.Errorf("cannot stage candidates; transaction rolled back")
 			}

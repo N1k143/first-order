@@ -17,21 +17,21 @@ func (s *Server) catalogFilters(w http.ResponseWriter, r *http.Request) error {
 	if s.DB == nil {
 		return dbUnavailable()
 	}
-	// Facets only count published records; hidden company names/categories are never leaked.
-	cities, err := listJSON(r.Context(), s.DB, `SELECT city,count(*) AS total FROM catalog.companies WHERE visibility='published' GROUP BY city ORDER BY city`)
+	// Facets only count published records without a confirmed website; hidden company names/categories are never leaked.
+	cities, err := listJSON(r.Context(), s.DB, `SELECT city,count(*) AS total FROM catalog.companies WHERE visibility='published' AND website_status<>'found' GROUP BY city ORDER BY city`)
 	if err != nil {
 		return err
 	}
-	categories, err := listJSON(r.Context(), s.DB, `SELECT cat.id,cat.name,count(*) AS total FROM catalog.categories cat JOIN catalog.companies c ON c.category_id=cat.id WHERE c.visibility='published' GROUP BY cat.id,cat.name ORDER BY cat.name,cat.id`)
+	categories, err := listJSON(r.Context(), s.DB, `SELECT cat.id,cat.name,count(*) AS total FROM catalog.categories cat JOIN catalog.companies c ON c.category_id=cat.id WHERE c.visibility='published' AND c.website_status<>'found' GROUP BY cat.id,cat.name ORDER BY cat.name,cat.id`)
 	if err != nil {
 		return err
 	}
-	statuses, err := listJSON(r.Context(), s.DB, `SELECT website_status,count(*) AS total FROM catalog.companies WHERE visibility='published' GROUP BY website_status ORDER BY website_status`)
+	statuses, err := listJSON(r.Context(), s.DB, `SELECT website_status,count(*) AS total FROM catalog.companies WHERE visibility='published' AND website_status<>'found' GROUP BY website_status ORDER BY website_status`)
 	if err != nil {
 		return err
 	}
 	var hasOSM bool
-	if err = s.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM importer.company_candidates cc JOIN catalog.companies c ON c.id=cc.company_id WHERE cc.source='osm_astana' AND cc.review_status='approved' AND c.visibility='published')`).Scan(&hasOSM); err != nil {
+	if err = s.DB.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM importer.company_candidates cc JOIN catalog.companies c ON c.id=cc.company_id WHERE cc.source='osm_astana' AND cc.review_status='approved' AND c.visibility='published' AND c.website_status<>'found')`).Scan(&hasOSM); err != nil {
 		return err
 	}
 	var attribution any

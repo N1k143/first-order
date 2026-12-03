@@ -4,8 +4,14 @@ import { apiRequest } from './client';
 import { DEMO, refreshAppState } from '@/lib/state/store';
 
 const invalidationListeners = new Set<() => void>();
+export function onResourceInvalidated(listener: () => void) {
+  invalidationListeners.add(listener);
+  return () => {
+    invalidationListeners.delete(listener);
+  };
+}
 export function useResource<T>(
-  path: string,
+  path: string | null,
   demo: T,
   loader?: (path: string, signal: AbortSignal) => Promise<T>,
 ) {
@@ -19,7 +25,7 @@ export function useResource<T>(
     };
   }, []);
   useEffect(() => {
-    if (DEMO) return;
+    if (DEMO || !path) return;
     const controller = new AbortController();
     (loader ? loader(path, controller.signal) : apiRequest<T>(path, { signal: controller.signal }))
       .then((data) => {
@@ -35,9 +41,12 @@ export function useResource<T>(
     return () => controller.abort();
   }, [path, version, loader]);
   return {
-    data: DEMO ? demo : remote.path === path ? remote.data : undefined,
-    error: DEMO ? undefined : remote.path === path ? remote.error : undefined,
-    loading: !DEMO && (remote.path !== path || (remote.data === undefined && !remote.error)),
+    data: DEMO ? demo : path && remote.path === path ? remote.data : undefined,
+    error: DEMO ? undefined : path && remote.path === path ? remote.error : undefined,
+    loading:
+      !DEMO &&
+      Boolean(path) &&
+      (remote.path !== path || (remote.data === undefined && !remote.error)),
     reload: () => setVersion((value) => value + 1),
   };
 }

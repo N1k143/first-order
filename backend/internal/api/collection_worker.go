@@ -191,12 +191,7 @@ func (s *Server) executeCollection(ctx context.Context, job *collectionJob) stri
 	check := s.collectionCheck
 	if check == nil {
 		check = func(ctx context.Context, c discovery.Candidate) discovery.Candidate {
-			// Rebuild inferred URLs and warnings so repeated checks do not accumulate stale evidence.
-			c.WebsiteCandidates = nil
-			c.DiscoveryWarnings = nil
-			discovery.Enrich(ctx, &c, wikidata)
-			c.Check = checker.Discover(ctx, c)
-			return c
+			return discovery.CheckAuto(ctx, c, checker, wikidata)
 		}
 	}
 	for i := job.Processed; i < len(job.Items); i++ {
@@ -240,6 +235,18 @@ func (s *Server) fetchNewCompanies(ctx context.Context, limit int) ([]discovery.
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
+	// Prefer unseen OSM businesses that have a phone or email contact so
+	// collected batches yield actionable prospects rather than empty stubs.
+	withContacts := discovery.Snapshot{Remark: snapshot.Remark}
+	for _, element := range snapshot.Elements {
+		t := element.Tags
+		if t["contact:phone"] != "" || t["phone"] != "" || t["contact:email"] != "" || t["email"] != "" {
+			withContacts.Elements = append(withContacts.Elements, element)
+		}
+	}
+	if selected := discovery.SelectUnseen(withContacts, limit, known); len(selected) > 0 {
+		return selected, nil
+	}
 	return discovery.SelectUnseen(snapshot, limit, known), nil
 }
 func (s *Server) saveCollectionItem(ctx context.Context, job *collectionJob, index int, c discovery.Candidate) error {
@@ -266,14 +273,34 @@ func (s *Server) saveCollectionItem(ctx context.Context, job *collectionJob, ind
 		return err
 	}
 	saved := int64(0)
+	autoReject := c.Check.Status == "found"
+	rejectNote := "Автоматически отброшено: найден официальный сайт"
 	if job.Kind == "recheck" {
-		tag, e := tx.Exec(ctx, `UPDATE importer.company_candidates SET payload=$3,collected_at=now() WHERE source=$1 AND external_id=$2 AND review_status='pending' AND draft='{}'::jsonb AND revision=$4`, c.Source, c.ExternalID, raw, job.Items[index].Revision)
+		var query string
+		var qargs []any
+		if autoReject {
+			query = `UPDATE importer.company_candidates SET payload=$3,review_status='rejected',reviewed_at=now(),reviewed_by=NULL,review_note=$5,collected_at=now() WHERE source=$1 AND external_id=$2 AND review_status='pending' AND draft='{}'::jsonb AND revision=$4`
+			qargs = []any{c.Source, c.ExternalID, raw, job.Items[index].Revision, rejectNote}
+		} else {
+			query = `UPDATE importer.company_candidates SET payload=$3,collected_at=now() WHERE source=$1 AND external_id=$2 AND review_status='pending' AND draft='{}'::jsonb AND revision=$4`
+			qargs = []any{c.Source, c.ExternalID, raw, job.Items[index].Revision}
+		}
+		tag, e := tx.Exec(ctx, query, qargs...)
 		if e != nil {
 			return e
 		}
 		saved = tag.RowsAffected()
 	} else {
-		tag, e := tx.Exec(ctx, `INSERT INTO importer.company_candidates(source,external_id,payload) VALUES($1,$2,$3) ON CONFLICT(source,external_id) DO UPDATE SET payload=EXCLUDED.payload,collected_at=now() WHERE company_candidates.review_status='pending' AND company_candidates.draft='{}'::jsonb`, c.Source, c.ExternalID, raw)
+		var query string
+		var qargs []any
+		if autoReject {
+			query = `INSERT INTO importer.company_candidates(source,external_id,payload,review_status,reviewed_at,review_note) VALUES($1,$2,$3,'rejected',now(),$4) ON CONFLICT(source,external_id) DO UPDATE SET payload=EXCLUDED.payload,review_status='rejected',reviewed_at=now(),reviewed_by=NULL,review_note=EXCLUDED.review_note,collected_at=now() WHERE company_candidates.review_status='pending' AND company_candidates.draft='{}'::jsonb`
+			qargs = []any{c.Source, c.ExternalID, raw, rejectNote}
+		} else {
+			query = `INSERT INTO importer.company_candidates(source,external_id,payload) VALUES($1,$2,$3) ON CONFLICT(source,external_id) DO UPDATE SET payload=EXCLUDED.payload,collected_at=now() WHERE company_candidates.review_status='pending' AND company_candidates.draft='{}'::jsonb`
+			qargs = []any{c.Source, c.ExternalID, raw}
+		}
+		tag, e := tx.Exec(ctx, query, qargs...)
 		if e != nil {
 			return e
 		}

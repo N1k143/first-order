@@ -2,6 +2,8 @@
 import { categories, companies } from '@/data/demo';
 import { useResource } from './resources';
 import { apiRequest } from './client';
+import { getCachedCatalogFilters } from './catalog-cache';
+import { DEMO } from '@/lib/state/store';
 
 export interface CatalogFilters {
   cities: { city: string; total: number }[];
@@ -36,15 +38,22 @@ async function loadFilters(path: string, signal: AbortSignal): Promise<CatalogFi
   };
 }
 export function useCatalogFilters() {
-  return useResource<CatalogFilters>(
+  const resource = useResource<CatalogFilters>(
     '/v1/catalog/filters',
     {
-      cities: [...new Set(companies.map((c) => c.city))].map((city) => ({
+      cities: [
+        ...new Set(companies.filter((c) => c.websiteStatus !== 'found').map((c) => c.city)),
+      ].map((city) => ({
         city,
-        total: companies.filter((c) => c.city === city).length,
+        total: companies.filter((c) => c.websiteStatus !== 'found' && c.city === city).length,
       })),
       categories: categories
-        .map((c) => ({ ...c, total: companies.filter((item) => item.category === c.name).length }))
+        .map((c) => ({
+          ...c,
+          total: companies.filter(
+            (item) => item.websiteStatus !== 'found' && item.category === c.name,
+          ).length,
+        }))
         .filter((c) => c.total > 0),
       website_statuses: [],
       attribution: null,
@@ -52,4 +61,10 @@ export function useCatalogFilters() {
     },
     loadFilters,
   );
+  const cached = !DEMO && !resource.error ? getCachedCatalogFilters() : undefined;
+  return {
+    ...resource,
+    data: resource.data ?? cached,
+    loading: resource.loading && !cached,
+  };
 }

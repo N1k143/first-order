@@ -1,42 +1,101 @@
 'use client';
 import { useSearchParams } from 'next/navigation';
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { companies } from '@/data/demo';
 import { useCatalogFilters } from '@/lib/api/categories';
-import { safeHref } from '@/lib/api/resources';
+import { preloadCatalog, usePreloadedCompanies } from '@/lib/api/catalog-cache';
+import { safeHref, useResource } from '@/lib/api/resources';
 import { pageWindow } from '@/lib/pagination';
-import { useResource } from '@/lib/api/resources';
-import { useAppState } from '@/lib/state/store';
+import { DEMO, useAppState } from '@/lib/state/store';
+import type { Company } from '@/types/domain';
 import { CompanyCard, statusLabels } from './company-card';
 import { filterCompanies } from './filter';
 import { catalogParams } from './params';
 import { EmptyState, PageHeading, ResourceState } from '@/components/ui/primitives';
 import styles from './catalog.module.css';
+
+interface CompaniesPage {
+  items: Company[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+const publicStatuses = Object.entries(statusLabels).filter(([value]) => value !== 'found');
+
 export function CatalogPage() {
   const urlParams = useSearchParams(),
     dialog = useRef<HTMLDialogElement>(null);
   const params = catalogParams(urlParams.toString());
   const state = useAppState();
   const facets = useCatalogFilters();
+  const preloaded = usePreloadedCompanies();
+  useEffect(() => {
+    if (!DEMO) void preloadCatalog();
+  }, []);
   const directory = { ...facets, data: facets.data?.categories };
   const cities = facets.data?.cities || [];
   const page = Math.max(1, Math.floor(Number(params.get('page'))) || 1),
     size = 3;
-  const filtered = filterCompanies(
+  const queryText = (params.get('q') || '').trim();
+  const demoFiltered = filterCompanies(
     companies
       .map((c) => (c.id === state.company.id ? state.company : c))
       .filter((c) => !state.hiddenCompanies.includes(c.id)),
     new URLSearchParams(params.toString()),
   );
+  const paramsKey = params.toString();
+  const useInstantCache =
+    !DEMO && preloaded.complete && !queryText && preloaded.items !== undefined;
+  let localCachePage: CompaniesPage | undefined;
+  if (!DEMO && preloaded.items) {
+    const matched = filterCompanies(preloaded.items, new URLSearchParams(paramsKey));
+    localCachePage = {
+      items: matched.slice((page - 1) * size, page * size),
+      total: matched.length,
+      page,
+      pageSize: size,
+    };
+  }
   const requestParams = new URLSearchParams(params.toString());
   requestParams.set('pageSize', String(size));
   if (!requestParams.has('city')) requestParams.set('city', 'Астана');
-  const data = useResource('/companies?' + requestParams.toString(), {
-    items: filtered.slice((page - 1) * size, page * size),
-    total: filtered.length,
-    page,
-    pageSize: size,
-  });
+  const shouldFetchRemote = !DEMO && !useInstantCache && (!preloaded.loading || Boolean(queryText));
+  const remote = useResource<CompaniesPage>(
+    shouldFetchRemote ? '/companies?' + requestParams.toString() : null,
+    {
+      items: demoFiltered.slice((page - 1) * size, page * size),
+      total: demoFiltered.length,
+      page,
+      pageSize: size,
+    },
+  );
+  const remoteData = remote.data
+    ? {
+        ...remote.data,
+        items: remote.data.items.filter((company) => company.websiteStatus !== 'found'),
+      }
+    : undefined;
+  const data = DEMO
+    ? {
+        data: remote.data,
+        error: undefined,
+        loading: false,
+        reload: remote.reload,
+      }
+    : useInstantCache
+      ? {
+          data: localCachePage,
+          error: preloaded.error,
+          loading: false,
+          reload: preloaded.reload,
+        }
+      : {
+          data: remoteData || (preloaded.complete ? localCachePage : undefined),
+          error: remote.error || (!shouldFetchRemote ? preloaded.error : undefined),
+          loading: shouldFetchRemote ? remote.loading : preloaded.loading,
+          reload: shouldFetchRemote ? remote.reload : preloaded.reload,
+        };
   function change(values: Record<string, string>) {
     const p = catalogParams(window.location.search);
     p.delete('page');
@@ -79,7 +138,7 @@ export function CatalogPage() {
       <button aria-pressed={!params.get('status')} onClick={() => change({ status: '' })}>
         Все статусы
       </button>
-      {Object.entries(statusLabels).map(([v, label]) => (
+      {publicStatuses.map(([v, label]) => (
         <button
           key={v}
           className={params.get('status') === v ? styles.statusSelected : ''}

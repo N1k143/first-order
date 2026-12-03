@@ -147,3 +147,62 @@ func TestRobotsPathRulesAndRedirectRestrictions(t *testing.T) {
 		t.Fatal("redirect ignored robots")
 	}
 }
+
+func TestAutomatedWebsiteDiscoveryAndVerdicts(t *testing.T) {
+	w := NewWikidata()
+	w.Client.Transport = roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/w/api.php" {
+			if r.URL.Query().Get("action") == "wbgetclaims" && r.URL.Query().Get("entity") == "Q1046186" {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"claims":{"P856":[{"rank":"preferred","mainsnak":{"snaktype":"value","datavalue":{"value":"https://halykbank.kz"}}}]}}`))}, nil
+			}
+			q := r.URL.Query().Get("search")
+			if strings.EqualFold(q, "Халык банк") {
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"search":[{"id":"Q1046186","label":"Халык банк","description":"banking institution located in Kazakhstan","match":{"text":"Халык банк"}}]}`))}, nil
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"search":[]}`))}, nil
+		}
+		if strings.HasSuffix(r.URL.Path, "/Q1046186.json") {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"entities":{"Q1046186":{"id":"Q1046186","claims":{"P856":[{"rank":"preferred","mainsnak":{"snaktype":"value","datavalue":{"value":"https://halykbank.kz"}}}]}}}}`))}, nil
+		}
+		return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader("{}"))}, nil
+	})
+	checker := &Checker{Client: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Path == "/robots.txt" {
+			return &http.Response{StatusCode: 404, Request: r, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(""))}, nil
+		}
+		switch r.URL.Host {
+		case "halykbank.kz":
+			return &http.Response{StatusCode: 200, Request: r, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader(`<html><head><title>Halyk Bank</title></head><body>SPA</body></html>`))}, nil
+		case "kinopark.kz":
+			return &http.Response{StatusCode: 200, Request: r, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader(`<html><head><meta property="og:site_name" content="Kinopark"></head><body>SPA</body></html>`))}, nil
+		default:
+			return nil, fmt.Errorf("no such host")
+		}
+	})}}
+
+	// 1. Major brand found automatically via Wikidata name search.
+	bank := CheckAuto(context.Background(), Candidate{Name: "Халык банк", City: "Астана"}, checker, w)
+	if bank.Check.Status != "found" || !bank.Check.SearchPerformed || bank.Check.FinalURL != "https://halykbank.kz" {
+		t.Fatalf("expected bank website found via wikidata, got: %+v", bank.Check)
+	}
+
+	// 2. Corporate email domain with SPA page confirms website automatically.
+	cinema := CheckAuto(context.Background(), Candidate{Name: "Кинопарк", City: "Астана", Email: "info@kinopark.kz"}, checker, w)
+	if cinema.Check.Status != "found" || !cinema.Check.SearchPerformed {
+		t.Fatalf("expected corporate email domain confirmed, got: %+v", cinema.Check)
+	}
+
+	// 3. Small local business with no website gets automatic not_found verdict (no manual check needed).
+	localShop := CheckAuto(context.Background(), Candidate{Name: "Мастерская", City: "Астана", Phone: "+77071234567"}, checker, w)
+	if localShop.Check.Status != "not_found" || !localShop.Check.SearchPerformed {
+		t.Fatalf("expected automatic not_found verdict, got: %+v", localShop.Check)
+	}
+
+	// 4. Generic name is never guessed as domain.
+	if domains := inferredDomains("Мастерская"); len(domains) != 0 {
+		t.Fatalf("generic name should not infer domains: %v", domains)
+	}
+	if domains := inferredDomains("ТОО Алем Тур"); len(domains) == 0 || domains[0] != "https://alemtur.kz" {
+		t.Fatalf("unexpected inferred domains: %v", domains)
+	}
+}

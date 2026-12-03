@@ -6,10 +6,14 @@ export function filterCompanies(items: Company[], params: URLSearchParams) {
     status = params.get('status') || '';
   const result = items.filter(
     (c) =>
-      (!city || c.city === city) &&
+      c.websiteStatus !== 'found' &&
+      (!city || c.city.toLocaleLowerCase('ru') === city.toLocaleLowerCase('ru')) &&
       (!category || c.categoryId === category || c.category === category) &&
       (!status || c.websiteStatus === status) &&
-      (!query || `${c.name} ${c.category} ${c.address}`.toLocaleLowerCase('ru').includes(query)),
+      (!query ||
+        `${c.name} ${c.category} ${c.address} ${c.phone || ''} ${c.email || ''}`
+          .toLocaleLowerCase('ru')
+          .includes(query)),
   );
   return result.sort(
     params.get('sort') === 'name'

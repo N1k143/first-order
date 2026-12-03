@@ -280,6 +280,10 @@ func (s *Server) catalogListCompanies(w http.ResponseWriter, r *http.Request) er
 		}
 		add("c.visibility", visibility)
 	}
+	// Public catalog only lists prospective businesses without a confirmed website.
+	if visibility == "published" {
+		clauses = append(clauses, "c.website_status<>'found'")
+	}
 	search := strings.TrimSpace(query.Get("q"))
 	if search != "" {
 		clause, rank, err := catalogSearchSQL(search, &args)

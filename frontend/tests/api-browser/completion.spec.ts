@@ -295,7 +295,7 @@ test('public metadata and information pages contain working-server text and an e
   await base(page);
   for (const path of ['/privacy', '/terms', '/support', '/register/company']) {
     await page.goto(path);
-    await expect(page.locator('main')).toContainText('Контакт поддержки пока не указан');
+    await expect(page.locator('main')).toContainText('обратитесь к команде проекта FirstOrder');
     await expect(page.locator('main')).not.toContainText('localStorage');
     await expect(page.locator('main')).not.toContainText('Сервис находится в разработке');
   }

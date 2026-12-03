@@ -101,16 +101,10 @@ func AssessCatalog(c Candidate) CatalogReadiness {
 		email := address.Address
 		result.Email = &email
 	}
-	verifiedWebsite := false
 	if c.Check.Status == "found" {
-		link := c.Check.FinalURL
-		if link == "" {
-			link = c.WebsiteURL
-		}
-		_, err := validTarget(link)
-		verifiedWebsite = err == nil
+		result.Reasons = append(result.Reasons, "has_website")
 	}
-	if len(result.Phones) == 0 && result.Email == nil && !verifiedWebsite {
+	if len(result.Phones) == 0 && result.Email == nil {
 		result.Reasons = append(result.Reasons, "no_usable_contact")
 	}
 	result.Ready = len(result.Reasons) == 0

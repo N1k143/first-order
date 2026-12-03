@@ -13,7 +13,8 @@ func TestIntegrationCatalogTrigramSearch(t *testing.T) {
 	s, p, f := dbTest(t)
 	ctx := context.Background()
 	extra := newID()
-	t.Cleanup(func() { p.Exec(ctx, `DELETE FROM catalog.companies WHERE id=$1`, extra) })
+	withSite := newID()
+	t.Cleanup(func() { p.Exec(ctx, `DELETE FROM catalog.companies WHERE id=ANY($1::uuid[])`, []string{extra, withSite}) })
 	for _, statement := range []struct {
 		sql  string
 		args []any
@@ -21,7 +22,8 @@ func TestIntegrationCatalogTrigramSearch(t *testing.T) {
 		{`UPDATE catalog.categories SET name=$2 WHERE id=$1`, []any{f.Category, "Кофейни " + f.Category}},
 		{`UPDATE catalog.companies SET name='Ёлочка',city='Астана',address='проспект Абая, 10',phone='+7 (777) 123-45-67',website_status='needs_review' WHERE id=$1`, []any{f.Company}},
 		{`UPDATE catalog.companies SET name='Ёлочка',city='Астана' WHERE id=$1`, []any{f.HiddenCompany}},
-		{`INSERT INTO catalog.companies(id,name,city,address,category_id,website_status) VALUES($1,'Елочко','Астана','Улица другая','` + f.Category + `','found')`, []any{extra}},
+		{`INSERT INTO catalog.companies(id,name,city,address,category_id,website_status) VALUES($1,'Елочко','Астана','Улица другая','` + f.Category + `','not_found')`, []any{extra}},
+		{`INSERT INTO catalog.companies(id,name,city,address,category_id,website_status,website_url) VALUES($1,'Ёлочка с сайтом','Астана','Улица третья','` + f.Category + `','found','https://elochka.example')`, []any{withSite}},
 	} {
 		if _, err := p.Exec(ctx, statement.sql, statement.args...); err != nil {
 			t.Fatal(err)
@@ -40,7 +42,8 @@ func TestIntegrationCatalogTrigramSearch(t *testing.T) {
 		{"елочка", "", 2}, {"ЕЛОЧКА", "", 2}, {"ёлчка", "", 1},
 		{"кофени", "", 2}, {"елочка абая", "", 1}, {"АБАЯ ёлочка", "", 1},
 		{"елочка", "&city=астана&website_status=needs_review", 1},
-		{"елочка", "&city=Алматы", 0}, {"елочка", "&website_status=found", 1},
+		{"елочка", "&city=Алматы", 0}, {"елочка", "&website_status=not_found", 1},
+		{"елочка", "&website_status=found", 0},
 		{"+77771234567", "", 1}, {"ел", "", 2}, {"%_", "", 0},
 		{"елочка заведомонесуществующееслово", "", 0},
 	} {

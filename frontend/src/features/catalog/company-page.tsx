@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { companies } from '@/data/demo';
 import { useAppState, useStoreReady, updateDemo, DEMO } from '@/lib/state/store';
 import { contactFields } from '@/lib/api/form-fields';
+import { getCachedCompany } from '@/lib/api/catalog-cache';
 import { useResource, mutate, safeHref } from '@/lib/api/resources';
 import {
   Field,
@@ -34,7 +35,7 @@ export function CompanyPage({
   const [message, setMessage] = useState(''),
     [error, setError] = useState(''),
     [pending, setPending] = useState(false);
-  const c = resource.data;
+  const c = resource.data || getCachedCompany(id);
   const phones = c?.phones?.length
     ? c.phones
     : (c?.phone || '')

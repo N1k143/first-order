@@ -2,8 +2,9 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { apiRequest } from '@/lib/api/client';
+import { preloadCatalog } from '@/lib/api/catalog-cache';
 import { DEMO, refreshAppState, updateDemo, useAppState, useSessionError } from '@/lib/state/store';
 import styles from './site-shell.module.css';
 import { Avatar } from '@/components/ui/avatar';
@@ -25,6 +26,9 @@ export function SiteHeader() {
     );
   const dashboard = moderator ? '/moderation' : company ? '/workspace' : '/dashboard';
   const post = state.signedIn ? '/workspace/orders/new' : '/register/company';
+  useEffect(() => {
+    if (!DEMO) void preloadCatalog();
+  }, []);
   async function retrySession() {
     if (retrying) return;
     setRetrying(true);
@@ -60,7 +64,13 @@ export function SiteHeader() {
           FirstOrder
         </Link>
         <nav className={styles.nav} aria-label="Основная навигация">
-          <Link href="/companies">Компании</Link>
+          <Link
+            href="/companies"
+            onMouseEnter={() => void preloadCatalog()}
+            onFocus={() => void preloadCatalog()}
+          >
+            Компании
+          </Link>
           <Link href="/orders">Заказы</Link>
           <Link href="/#how-it-works">Как это работает</Link>
         </nav>

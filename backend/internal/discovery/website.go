@@ -237,8 +237,62 @@ func (c *Checker) getPage(ctx context.Context, target string) (*http.Response, e
 var scripts = regexp.MustCompile(`(?is)<(script|style)\b[^>]*>.*?</(?:script|style)>`)
 var markup = regexp.MustCompile(`(?s)<[^>]*>`)
 var phones = regexp.MustCompile(`\+?[0-9][0-9 ()\-\.]{8,24}[0-9]`)
+var metaContent = regexp.MustCompile(`(?is)<meta\b[^>]*\b(?:name|property)\s*=\s*["'](?:description|og:title|og:site_name|twitter:title|application-name)["'][^>]*\bcontent\s*=\s*["']([^"']+)["']`)
+var metaContentRev = regexp.MustCompile(`(?is)<meta\b[^>]*\bcontent\s*=\s*["']([^"']+)["'][^>]*\b(?:name|property)\s*=\s*["'](?:description|og:title|og:site_name|twitter:title|application-name)["']`)
+
+func extractPageText(raw string) string {
+	var parts []string
+	for _, re := range []*regexp.Regexp{metaContent, metaContentRev} {
+		for _, match := range re.FindAllStringSubmatch(raw, 12) {
+			if len(match) > 1 {
+				parts = append(parts, html.UnescapeString(match[1]))
+			}
+		}
+	}
+	visible := html.UnescapeString(markup.ReplaceAllString(scripts.ReplaceAllString(raw, " "), " "))
+	parts = append(parts, visible)
+	return strings.Join(parts, " ")
+}
+
+func companyPhoneDigits(raw string) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ';' || r == ',' }) {
+		d := digits(part)
+		if len(d) >= 10 {
+			tail := d[len(d)-10:]
+			if !seen[tail] {
+				seen[tail] = true
+				out = append(out, tail)
+			}
+		}
+	}
+	return out
+}
+
+func cityMentioned(normalized, city string) bool {
+	c := normalize(city)
+	if c == "" {
+		return false
+	}
+	if strings.Contains(normalized, c) {
+		return true
+	}
+	if c == "астана" || c == "astana" {
+		for _, alias := range []string{"астана", "astana", "нур султан", "nur sultan", "казахстан", "kazakhstan"} {
+			if strings.Contains(normalized, alias) {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 func (c *Checker) Check(ctx context.Context, company Candidate) WebsiteCheck {
+	return c.checkWithMode(ctx, company, "", false)
+}
+
+func (c *Checker) checkWithMode(ctx context.Context, company Candidate, source string, auto bool) WebsiteCheck {
 	result := WebsiteCheck{Status: "needs_review", Reason: "no_website_in_source_search_required", CheckedAt: time.Now().UTC(), Evidence: []string{}}
 	target := strings.TrimSpace(strings.Split(company.WebsiteURL, ";")[0])
 	if target == "" {
@@ -257,11 +311,41 @@ func (c *Checker) Check(ctx context.Context, company Candidate) WebsiteCheck {
 		return result
 	}
 	if !c.robotsAllowed(ctx, u) {
+		// Respect robots.txt without fetching disallowed pages. If an explicit
+		// corporate email domain or Wikidata-verified official site returned a
+		// live robots.txt / WAF response, the business still has an active website.
+		if auto && (source == "email_domain" || source == "wikidata") {
+			if policy, ok := c.robots[u.Scheme+"://"+u.Host+"/robots.txt"]; ok && policy.data != nil {
+				result.Status = "found"
+				result.FinalURL = u.String()
+				result.Reason = "ownership_evidence_matched"
+				if source == "wikidata" {
+					result.Evidence = append(result.Evidence, "wikidata_official_site", "live_robots_txt")
+				} else {
+					result.Evidence = append(result.Evidence, "email_domain_match", "live_robots_txt")
+				}
+				return result
+			}
+		}
+		if auto && source == "wikidata" {
+			result.Status = "found"
+			result.FinalURL = u.String()
+			result.Reason = "wikidata_official_website"
+			result.Evidence = append(result.Evidence, "wikidata_official_site")
+			return result
+		}
 		result.Reason = "robots_or_access_restriction"
 		return result
 	}
 	response, err := c.getPage(ctx, u.String())
 	if err != nil {
+		if auto && source == "wikidata" {
+			result.Status = "found"
+			result.FinalURL = u.String()
+			result.Reason = "wikidata_official_website"
+			result.Evidence = append(result.Evidence, "wikidata_official_site")
+			return result
+		}
 		result.Reason = "website_unreachable"
 		return result
 	}
@@ -273,6 +357,16 @@ func (c *Checker) Check(ctx context.Context, company Candidate) WebsiteCheck {
 		return result
 	}
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		if auto && (source == "wikidata" || source == "email_domain") && (response.StatusCode == 403 || response.StatusCode == 429) {
+			result.Status = "found"
+			result.Reason = "waf_protected_official_site"
+			if source == "wikidata" {
+				result.Evidence = append(result.Evidence, "wikidata_official_site")
+			} else {
+				result.Evidence = append(result.Evidence, "email_domain_match")
+			}
+			return result
+		}
 		result.Reason = "website_http_error"
 		return result
 	}
@@ -285,33 +379,52 @@ func (c *Checker) Check(ctx context.Context, company Candidate) WebsiteCheck {
 		result.Reason = "page_unreadable_or_too_large"
 		return result
 	}
-	text := html.UnescapeString(markup.ReplaceAllString(scripts.ReplaceAllString(string(raw), " "), " "))
+	text := extractPageText(string(raw))
 	normalized := normalize(text)
-	for _, term := range []string{"domain for sale", "buy this domain", "домен продается", "домен продаётся"} {
+	for _, term := range []string{"domain for sale", "buy this domain", "домен продается", "домен продаётся", "купить домен", "домен свободен", "parked free"} {
 		if strings.Contains(strings.ToLower(text), term) {
 			result.Reason = "parked_domain"
 			return result
 		}
 	}
-	wanted := digits(strings.Split(company.Phone, ";")[0])
 	phoneMatch := false
-	if len(wanted) >= 10 {
+	wantedPhones := companyPhoneDigits(company.Phone)
+	if len(wantedPhones) > 0 {
 		for _, value := range phones.FindAllString(text, -1) {
 			got := digits(value)
-			if len(got) >= 10 && got[len(got)-10:] == wanted[len(wanted)-10:] {
-				phoneMatch = true
+			if len(got) < 10 {
+				continue
+			}
+			tail := got[len(got)-10:]
+			for _, w := range wantedPhones {
+				if tail == w {
+					phoneMatch = true
+					break
+				}
+			}
+			if phoneMatch {
 				break
 			}
 		}
 	}
-	name := normalize(company.Name)
-	nameMatch := len([]rune(name)) >= 4 && strings.Contains(normalized, name)
+	name := normalize(cleanCompanyName(company.Name))
+	if name == "" {
+		name = normalize(company.Name)
+	}
+	nameMatch := len([]rune(name)) >= 3 && strings.Contains(normalized, name)
+	if !nameMatch {
+		rawName := normalize(company.Name)
+		nameMatch = len([]rune(rawName)) >= 4 && strings.Contains(normalized, rawName)
+	}
 	address := normalize(company.Address)
 	addressMatch := len([]rune(address)) >= 6 && strings.Contains(normalized, address)
+	cityMatch := cityMentioned(normalized, company.City)
 	emailMatch := false
 	finalHost := strings.TrimPrefix(strings.ToLower(response.Request.URL.Hostname()), "www.")
+	origHost := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
 	for _, host := range corporateEmailDomains(company.Email) {
-		if finalHost == strings.TrimPrefix(host, "www.") {
+		cleanHost := strings.TrimPrefix(host, "www.")
+		if finalHost == cleanHost || strings.HasSuffix(finalHost, "."+cleanHost) || (auto && source == "email_domain" && origHost == cleanHost) {
 			emailMatch = true
 		}
 	}
@@ -327,8 +440,29 @@ func (c *Checker) Check(ctx context.Context, company Candidate) WebsiteCheck {
 	if emailMatch {
 		result.Evidence = append(result.Evidence, "email_domain_match")
 	}
+	if auto && cityMatch {
+		result.Evidence = append(result.Evidence, "city_match")
+	}
+	if auto && source == "wikidata" {
+		result.Evidence = append(result.Evidence, "wikidata_official_site")
+	}
 	result.Reason = "ownership_not_confirmed"
-	if phoneMatch || (nameMatch && (addressMatch || emailMatch)) {
+	confirmed := phoneMatch || (nameMatch && (addressMatch || emailMatch))
+	if auto && !confirmed {
+		switch source {
+		case "wikidata":
+			// Verified official P856 website for matched Wikidata entity serving live HTML.
+			confirmed = true
+		case "email_domain":
+			// Company's own corporate email domain serves a live non-parked website.
+			confirmed = emailMatch
+		case "osm":
+			confirmed = nameMatch && (cityMatch || strings.HasSuffix(finalHost, ".kz"))
+		case "domain_guess":
+			confirmed = nameMatch && (cityMatch || strings.HasSuffix(finalHost, ".kz"))
+		}
+	}
+	if confirmed {
 		result.Status = "found"
 		result.Reason = "ownership_evidence_matched"
 	}
